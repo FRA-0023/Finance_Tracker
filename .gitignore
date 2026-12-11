@@ -1,0 +1,76 @@
+# ==============================================================================
+# Finance Tracker — Configurazione di Esclusione Git (.gitignore)
+# Protezione assoluta dei dati finanziari, contabili e credenziali locali
+# ==============================================================================
+
+# 1. Database Locale Relazionale & File di Transazione SQLite
+*.db
+*.sqlite*
+*.db-wal
+*.db-shm
+*.db-journal
+*.bak
+*.bak*
+
+# 2. Archivi di Disaster Recovery & Snapshot Cifrati
+backups/
+backup/
+*.enc
+
+# 3. Documenti Contabili, Fogli di Calcolo ed Estratti Conto (Zero Dati su Git)
+*.xlsx
+*.xls
+*.ods
+*.csv
+*.tsv
+*.pdf
+
+# 4. Reportistica Analitica Generata ed Esportazioni
+reports/*.html
+reports/*.pdf
+reports/*.csv
+reports/*.json
+*.export
+
+# 5. Credenziali, Master Passphrase, Chiavi e Variabili d'Ambiente
+.env
+.env.*
+*.env
+*.key
+*.pem
+*.secret
+*credential*
+*passphrase*
+.streamlit/secrets.toml
+
+# 6. Log di Runtime ed Esecuzione Locale
+*.log
+streamlit.log
+.chrome_session/
+
+# 7. Ambienti Virtuali e Cache di Esecuzione Python
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+env/
+.pytest_cache/
+
+# 8. Metadati Editor e File di Sistema
+.vscode/
+.idea/
+*.tmp
+*.swp
+Thumbs.db
+.DS_Store
+Desktop.ini
+
+# 9. Cartelle temporanee, contesto locale, launcher locali e configurazioni agentiche
+.agents/
+CONTEXT.md
+project.md
+Arresta_Finance_Tracker.vbs
+Avvia_Finance_Tracker.vbs
+scratch/
+.system_generated/
