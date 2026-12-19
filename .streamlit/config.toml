@@ -1,0 +1,22 @@
+[server]
+headless = true
+runOnSave = true
+port = 8501
+address = "127.0.0.1"
+enableXsrfProtection = true
+enableCORS = false
+maxUploadSize = 25
+
+[browser]
+gatherUsageStats = false
+
+[runner]
+fastReruns = true
+
+[theme]
+base = "dark"
+primaryColor = "#3b82f6"
+backgroundColor = "#090b10"
+secondaryBackgroundColor = "#11151d"
+textColor = "#f8fafc"
+font = "sans serif"
