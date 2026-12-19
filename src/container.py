@@ -4,7 +4,7 @@ Costruisce gli adapter concreti e li inietta nei rispettivi Use Case del Core.
 """
 
 from pathlib import Path
-from config import DATABASE_PATH, BACKUP_DIR
+from config import DATABASE_PATH, BACKUP_DIR, EXCEL_TEMPLATE_PATH, PATRIMONIO_XLSX_PATH
 from src.adapters.outbound.persistence.sqlite_transaction_repo import SqliteTransactionRepository
 from src.adapters.outbound.persistence.sqlite_analytics_repo import SqliteAnalyticsRepository
 from src.adapters.outbound.persistence.sqlite_income_repo import SqliteIncomeRepository
@@ -71,8 +71,16 @@ class Container:
             db_path=self.db_path,
         )
         self.net_worth_usecase = CalculateNetWorthUseCase(self.analytics_repo, self.portfolio_repo)
-        self.ingest_patrimonio_usecase = IngestPatrimonioUseCase(self.patrimonio_repo, self.vault_adapter)
-        self.quantitative_analytics_usecase = QuantitativeAnalyticsUseCase(self.analytics_repo)
+        self.ingest_patrimonio_usecase = IngestPatrimonioUseCase(
+            self.patrimonio_repo,
+            self.vault_adapter,
+            default_file_path=PATRIMONIO_XLSX_PATH,
+            fallback_file_path=EXCEL_TEMPLATE_PATH,
+        )
+        self.quantitative_analytics_usecase = QuantitativeAnalyticsUseCase(
+            self.analytics_repo,
+            market_data_adapter=self.market_price_adapter,
+        )
         self.detect_leakage_usecase = DetectLeakageUseCase()
         self.recurring_usecase = RecurringTransactionsUseCase(self.recurring_repo)
 

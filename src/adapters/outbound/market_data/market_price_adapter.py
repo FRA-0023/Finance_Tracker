@@ -369,3 +369,28 @@ class MarketPriceAdapter:
                     break
                 except Exception:
                     continue
+
+    def fetch_weekly_closes(
+        self,
+        symbol: str,
+        range_period: str = "1y",
+        timeout: float = 2.0,
+    ) -> List[float]:
+        """Recupera serie settimanali di chiusura da Yahoo Finance per volatilita e segnali macro."""
+        safe_symbol = urllib.parse.quote(symbol.strip())
+        if not safe_symbol:
+            return []
+        try:
+            resp = self.session.get(
+                f"https://query1.finance.yahoo.com/v8/finance/chart/{safe_symbol}?range={range_period}&interval=1wk",
+                timeout=timeout,
+            )
+            if resp.status_code != 200:
+                return []
+            res = resp.json().get("chart", {}).get("result") or []
+            if not res:
+                return []
+            closes = res[0].get("indicators", {}).get("quote", [{}])[0].get("close") or []
+            return [float(c) for c in closes if c is not None and float(c) > 0]
+        except Exception:
+            return []

@@ -177,8 +177,13 @@ class QuantitativeAnalyticsUseCase:
     Opera in modalita deterministica sui dati estratti da database SQLite.
     """
 
-    def __init__(self, analytics_repo: IAnalyticsReadPort):
+    def __init__(
+        self,
+        analytics_repo: IAnalyticsReadPort,
+        market_data_adapter: Optional[Any] = None,
+    ):
         self.analytics_repo = analytics_repo
+        self.market_data_adapter = market_data_adapter
 
     def get_monthly_cash_flows(self, df_tx: pd.DataFrame) -> pd.DataFrame:
         """
@@ -795,14 +800,11 @@ class QuantitativeAnalyticsUseCase:
         Stima un moltiplicatore di volatilita realizzata su finestra 1Y (base 15% annuo)
         tramite endpoint Yahoo Finance, con fallback deterministico 1.0x offline.
         """
-        if df_holdings.empty:
+        if df_holdings.empty or self.market_data_adapter is None:
             return {}
         import numpy as _np
-        import requests
 
         multipliers: Dict[str, float] = {}
-        session = requests.Session()
-        session.headers.update({"User-Agent": "Mozilla/5.0"})
         baseline_vol = 0.15
 
         for _, row in df_holdings.iterrows():
@@ -810,26 +812,13 @@ class QuantitativeAnalyticsUseCase:
             candidates = [t] if "." in t or "-" in t else [f"{t}.MI", f"{t}.DE", t]
             vol_mult = 1.0
             for sym in candidates:
-                try:
-                    resp = session.get(
-                        f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}?range=1y&interval=1wk",
-                        timeout=2.0,
-                    )
-                    if resp.status_code != 200:
-                        continue
-                    res = resp.json().get("chart", {}).get("result") or []
-                    if not res:
-                        continue
-                    closes = res[0].get("indicators", {}).get("quote", [{}])[0].get("close") or []
-                    clean_closes = [float(c) for c in closes if c is not None and c > 0]
-                    if len(clean_closes) >= 12:
-                        rets = _np.diff(_np.log(clean_closes))
-                        ann_vol = float(_np.std(rets, ddof=1) * _np.sqrt(52.0))
-                        if ann_vol > 0:
-                            vol_mult = float(_np.clip(ann_vol / baseline_vol, 0.65, 1.50))
-                        break
-                except Exception:
-                    continue
+                clean_closes = self.market_data_adapter.fetch_weekly_closes(sym, range_period="1y", timeout=2.0)
+                if len(clean_closes) >= 12:
+                    rets = _np.diff(_np.log(clean_closes))
+                    ann_vol = float(_np.std(rets, ddof=1) * _np.sqrt(52.0))
+                    if ann_vol > 0:
+                        vol_mult = float(_np.clip(ann_vol / baseline_vol, 0.65, 1.50))
+                    break
             multipliers[t] = round(vol_mult, 3)
         return multipliers
 
@@ -838,8 +827,6 @@ class QuantitativeAnalyticsUseCase:
         Recupera i segnali macro osservabili su finestra 6M (VIX, tassi 10Y/3M, petrolio,
         spread proxy HY vs Treasury, momentum Nasdaq) per stimare le probabilita di regime.
         """
-        import requests
-
         signals: Dict[str, Any] = {
             "vix": 18.0,
             "yield_10y": 4.0,
@@ -850,24 +837,12 @@ class QuantitativeAnalyticsUseCase:
             "ndx_mom_6m_pct": 5.0,
             "source": "offline_neutral",
         }
-        session = requests.Session()
-        session.headers.update({"User-Agent": "Mozilla/5.0"})
+        adapter = self.market_data_adapter
+        if adapter is None:
+            return signals
 
         def _fetch_series(sym: str) -> List[float]:
-            try:
-                resp = session.get(
-                    f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}?range=6mo&interval=1wk",
-                    timeout=2.0,
-                )
-                if resp.status_code != 200:
-                    return []
-                res = resp.json().get("chart", {}).get("result") or []
-                if not res:
-                    return []
-                closes = res[0].get("indicators", {}).get("quote", [{}])[0].get("close") or []
-                return [float(c) for c in closes if c is not None]
-            except Exception:
-                return []
+            return adapter.fetch_weekly_closes(sym, range_period="6mo", timeout=2.0)
 
         hits = 0
         vix_s = _fetch_series("^VIX")

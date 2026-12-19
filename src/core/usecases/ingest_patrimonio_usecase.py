@@ -13,7 +13,6 @@ from typing import Dict, List, Optional
 import openpyxl
 import msoffcrypto
 
-from config import EXCEL_TEMPLATE_PATH, PATRIMONIO_XLSX_PATH
 from src.core.ports.patrimonio_repository import IPatrimonioRepository, SaldoPatrimonialeRecord
 from src.core.ports.vault_port import IVaultPort
 
@@ -44,9 +43,17 @@ class IngestPatrimonioUseCase:
     Aggiorna la tabella saldi_patrimonio_annuali tramite IPatrimonioRepository.
     """
 
-    def __init__(self, patrimonio_repo: IPatrimonioRepository, vault_adapter: Optional[IVaultPort] = None):
+    def __init__(
+        self,
+        patrimonio_repo: IPatrimonioRepository,
+        vault_adapter: Optional[IVaultPort] = None,
+        default_file_path: Optional[Path] = None,
+        fallback_file_path: Optional[Path] = None,
+    ):
         self.patrimonio_repo = patrimonio_repo
         self.vault_adapter = vault_adapter
+        self.default_file_path = default_file_path
+        self.fallback_file_path = fallback_file_path
 
     def _get_decrypted_stream(
         self,
@@ -80,9 +87,9 @@ class IngestPatrimonioUseCase:
     ) -> IngestPatrimonioResult:
         result = IngestPatrimonioResult()
 
-        target_file = file_path or PATRIMONIO_XLSX_PATH
+        target_file = file_path or self.default_file_path
         if target_file is None or not target_file.exists():
-            target_file = EXCEL_TEMPLATE_PATH
+            target_file = self.fallback_file_path
 
         if target_file is None or not target_file.exists():
             result.errori.append(f"File Excel non trovato: {target_file}")
