@@ -59,68 +59,80 @@ class RecordQuickEntryUseCase:
         clean_text = text.strip()
         lower_text = clean_text.lower()
 
-        # 1. Riconoscimento Importo (con segno facoltativo)
-        amount_match = re.search(r"([+-]?\d+[\.,]\d{1,2}|[+-]?\d+)\s*(?:€|eur)?\b", lower_text)
+        # Estrae eventuali date esplicite prima dell'importo per evitare che anno o giorno vengano letti come cifra monetaria
+        today = date.today()
+        explicit_date_val: Optional[str] = None
+        text_for_amount = lower_text
+
+        iso_match = re.search(r"\b(\d{4})[/-](\d{1,2})[/-](\d{1,2})\b", clean_text)
+        if iso_match:
+            y, m, d = int(iso_match.group(1)), int(iso_match.group(2)), int(iso_match.group(3))
+            try:
+                explicit_date_val = date(y, m, d).strftime("%Y-%m-%d")
+            except ValueError as err:
+                raise ValidationError(f"Data non valida: giorno o mese inesistente ({clean_text}).") from err
+            text_for_amount = lower_text[:iso_match.start()] + " " + lower_text[iso_match.end():]
+        else:
+            date_match = re.search(r"\b(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?\b", clean_text)
+            if date_match:
+                d = int(date_match.group(1))
+                m = int(date_match.group(2))
+                y = int(date_match.group(3)) if date_match.group(3) else today.year
+                try:
+                    explicit_date_val = date(y, m, d).strftime("%Y-%m-%d")
+                except ValueError as err:
+                    raise ValidationError(f"Data non valida: giorno o mese inesistente ({clean_text}).") from err
+                text_for_amount = lower_text[:date_match.start()] + " " + lower_text[date_match.end():]
+
+        # 1. Riconoscimento Importo (con segno facoltativo e separatore migliaia italiano)
+        amount_match = re.search(
+            r"([+-]?\d{1,3}(?:\.\d{3})+,\d{1,2}|[+-]?\d+[\.,]\d{1,2}|[+-]?\d+)\s*(?:€|eur)?\b",
+            text_for_amount,
+        )
         if not amount_match:
             raise InvalidAmountError("Nessun importo monetario valido rilevato nella frase.")
 
-        raw_amt_str = amount_match.group(1).replace(",", ".")
+        raw_amt_str = amount_match.group(1)
+        if "," in raw_amt_str and "." in raw_amt_str:
+            raw_amt_str = raw_amt_str.replace(".", "").replace(",", ".")
+        else:
+            raw_amt_str = raw_amt_str.replace(",", ".")
         importo_dec = Decimal(raw_amt_str).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         if importo_dec == Decimal("0.00"):
             raise InvalidAmountError("L'importo della transazione non puo essere pari a zero.")
         if abs(importo_dec) > Decimal("1000000.00"):
             raise ValidationError(f"Importo fuori scala o non plausibile ({importo_dec:,.2f} €).")
 
-        remainder = lower_text[:amount_match.start()] + " " + lower_text[amount_match.end():]
+        remainder = text_for_amount[:amount_match.start()] + " " + text_for_amount[amount_match.end():]
         words = re.findall(r"\b[\w'’\-]+\b", remainder)
 
         # 2. Riconoscimento Data
-        data_val = date.today().strftime("%Y-%m-%d")
-        today = date.today()
+        data_val = explicit_date_val or today.strftime("%Y-%m-%d")
 
-        if "ieri" in words:
-            data_val = (today - timedelta(days=1)).strftime("%Y-%m-%d")
-            words = [w for w in words if w != "ieri"]
-        elif any(w in ("altroieri", "l'altroieri") for w in words) or "l'altro ieri" in remainder:
-            data_val = (today - timedelta(days=2)).strftime("%Y-%m-%d")
-            words = [w for w in words if w not in ("altroieri", "l'altroieri", "altro", "ieri")]
-        elif "oggi" in words:
-            data_val = today.strftime("%Y-%m-%d")
-            words = [w for w in words if w != "oggi"]
-        else:
-            matched_day = None
-            for w in words:
-                if w in DAYS_OF_WEEK:
-                    matched_day = DAYS_OF_WEEK[w]
-                    words = [x for x in words if x != w]
-                    break
-
-            if matched_day is not None:
-                current_day = today.weekday()
-                days_ago = (current_day - matched_day) % 7
-                if days_ago == 0:
-                    days_ago = 7
-                data_val = (today - timedelta(days=days_ago)).strftime("%Y-%m-%d")
+        if explicit_date_val is None:
+            if "ieri" in words:
+                data_val = (today - timedelta(days=1)).strftime("%Y-%m-%d")
+                words = [w for w in words if w != "ieri"]
+            elif any(w in ("altroieri", "l'altroieri") for w in words) or "l'altro ieri" in remainder:
+                data_val = (today - timedelta(days=2)).strftime("%Y-%m-%d")
+                words = [w for w in words if w not in ("altroieri", "l'altroieri", "altro", "ieri")]
+            elif "oggi" in words:
+                data_val = today.strftime("%Y-%m-%d")
+                words = [w for w in words if w != "oggi"]
             else:
-                iso_match = re.search(r"\b(\d{4})[/-](\d{1,2})[/-](\d{1,2})\b", clean_text)
-                if iso_match:
-                    y = int(iso_match.group(1))
-                    m = int(iso_match.group(2))
-                    d = int(iso_match.group(3))
-                    try:
-                        data_val = date(y, m, d).strftime("%Y-%m-%d")
-                    except ValueError as err:
-                        raise ValidationError(f"Data non valida: giorno o mese inesistente ({clean_text}).") from err
-                else:
-                    date_match = re.search(r"\b(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?\b", clean_text)
-                    if date_match:
-                        d = int(date_match.group(1))
-                        m = int(date_match.group(2))
-                        y = int(date_match.group(3)) if date_match.group(3) else today.year
-                        try:
-                            data_val = date(y, m, d).strftime("%Y-%m-%d")
-                        except ValueError as err:
-                            raise ValidationError(f"Data non valida: giorno o mese inesistente ({clean_text}).") from err
+                matched_day = None
+                for w in words:
+                    if w in DAYS_OF_WEEK:
+                        matched_day = DAYS_OF_WEEK[w]
+                        words = [x for x in words if x != w]
+                        break
+
+                if matched_day is not None:
+                    current_day = today.weekday()
+                    days_ago = (current_day - matched_day) % 7
+                    if days_ago == 0:
+                        days_ago = 7
+                    data_val = (today - timedelta(days=days_ago)).strftime("%Y-%m-%d")
 
         # Verifica di congruenza temporale della data
         try:
@@ -140,9 +152,8 @@ class RecordQuickEntryUseCase:
         income_keywords = ["entrat", "stipend", "ricevut", "accredit", "incass", "bonifico"]
         invest_keywords = ["invest", "etf", "azion", "pac", "btp", "fondo"]
         charity_keywords = ["donazion", "regal", "benefic"]
-        storno_keywords = ["reso", "storno", "reso spesa", "storno spesa", "restituzione merce"]
-
-        is_storno = any(k in remainder for k in storno_keywords)
+        # I confini di parola evitano che parole comuni come 'espresso' o 'ingresso' attivino 'reso'
+        is_storno = bool(re.search(r"\b(?:reso|storno|reso spesa|storno spesa|restituzione merce)\b", remainder))
 
         if any(any(w.startswith(p) for p in credit_keywords) for w in words):
             tipologia = TipologiaMovimento.CREDITO
@@ -187,11 +198,11 @@ class RecordQuickEntryUseCase:
 
         # 5. Riconoscimento Conto
         conto_id = self.account_repo.get_account_id_by_name(account_name)
-        if any(k in remainder for k in ("contanti", "cassa", "portafoglio")):
+        if re.search(r"\b(?:contanti|cassa|portafoglio)\b", remainder):
             c_cand = self.account_repo.get_account_id_by_name("Portafoglio Contanti")
             if c_cand:
                 conto_id = c_cand
-        elif any(k in remainder for k in ("investimenti", "broker", "etf", "pac")):
+        elif re.search(r"\b(?:investimenti|broker|etf|pac)\b", remainder):
             c_cand = self.account_repo.get_account_id_by_name("Conto Investimenti")
             if c_cand:
                 conto_id = c_cand

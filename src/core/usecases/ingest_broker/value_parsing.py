@@ -2,6 +2,7 @@
 Funzioni pure di parsing per importi, date e intestazioni di colonna dei file degli intermediari.
 """
 
+import math
 import re
 from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
@@ -11,9 +12,11 @@ import pandas as pd
 
 
 def parse_decimal(val: Any) -> Optional[Decimal]:
-    if val is None or pd.isna(val):
+    if val is None or isinstance(val, bool) or pd.isna(val):
         return None
     if isinstance(val, (int, float)):
+        if isinstance(val, float) and not math.isfinite(val):
+            return None
         return Decimal(str(val)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
 
     s = str(val).strip().replace("€", "").replace("$", "").replace("£", "").strip()

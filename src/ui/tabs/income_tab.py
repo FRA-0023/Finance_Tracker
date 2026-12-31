@@ -4,6 +4,7 @@ Monitora le sorgenti di ricavo, la stabilita dei flussi (ricorrenti vs una tantu
 l'indice di concentrazione HHI e la pendenza della forbice di ricchezza (Wealth Wedge).
 """
 
+import html
 from typing import Optional
 import pandas as pd
 import plotly.express as px
@@ -368,8 +369,8 @@ def render_income_tab(
                     <div style="display: flex; align-items: center; gap: 10px;">
                         <span style="font-size: 20px;">💰</span>
                         <div>
-                            <div style="font-weight: 700; color: {TEXT_COLOR}; font-size: 14px;">{row_s['sorgente_nome']}</div>
-                            <div style="font-size: 11.5px; color: {TEXT_SUBTLE};">{row_s['canale_display']} • {row_s['natura']}</div>
+                            <div style="font-weight: 700; color: {TEXT_COLOR}; font-size: 14px;">{html.escape(str(row_s['sorgente_nome']))}</div>
+                            <div style="font-size: 11.5px; color: {TEXT_SUBTLE};">{html.escape(str(row_s['canale_display']))} • {html.escape(str(row_s['natura']))}</div>
                         </div>
                     </div>
                     <div style="text-align: right;">

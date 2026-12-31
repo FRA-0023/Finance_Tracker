@@ -10,8 +10,10 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any
 import sqlite3
 import re
+import threading
 import urllib.parse
 import requests
+from requests.adapters import HTTPAdapter
 
 from db import get_connection
 
@@ -24,12 +26,31 @@ _FX_CURRENCY_CODES = {
 class MarketPriceAdapter:
     def __init__(self, db_path: Path):
         self.db_path = db_path
-        self.session = requests.Session()
-        self.session.headers.update({
+        self.session = self._create_session()
+        self._thread_local = threading.local()
+
+    @staticmethod
+    def _create_session() -> requests.Session:
+        session = requests.Session()
+        adapter = HTTPAdapter(pool_connections=10, pool_maxsize=10)
+        session.mount("https://", adapter)
+        session.mount("http://", adapter)
+        session.headers.update({
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
             "Accept": "application/json,text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "it-IT,it;q=0.9,en-US;q=0.8,en;q=0.7",
         })
+        return session
+
+    def _get_session(self) -> requests.Session:
+        # Mantiene self.session sul thread principale per compatibilità con test/monkeypatch; isola i worker paralleli
+        if threading.current_thread() is threading.main_thread():
+            return self.session
+        sess = getattr(self._thread_local, "session", None)
+        if sess is None:
+            sess = self._create_session()
+            self._thread_local.session = sess
+        return sess
 
     @staticmethod
     def _build_fx_candidates(clean: str) -> List[str]:
@@ -77,60 +98,73 @@ class MarketPriceAdapter:
             elif clean not in candidates:
                 candidates.append(clean)
 
-        # Fallback per ISIN se i ticker standard falliscono (utile su ETF rinominati o multi-quotati)
-        if isin and re.match(r"^[A-Z0-9]{12}$", isin.strip().upper()):
-            try:
-                safe_isin = urllib.parse.quote(isin.strip().upper())
-                search_url = f"https://query2.finance.yahoo.com/v1/finance/search?q={safe_isin}"
-                res_search = self.session.get(search_url, timeout=3.0)
-                if res_search.status_code == 200:
-                    quotes_found = res_search.json().get("quotes", [])
-                    # Privilegiamo quotazioni su Milano (.MI) o XETRA (.DE)
-                    for q in quotes_found:
-                        sym = q.get("symbol", "").upper()
-                        if sym and (sym.endswith(".MI") or sym.endswith(".DE")) and sym not in candidates:
-                            candidates.append(sym)
-                    for q in quotes_found:
-                        sym = q.get("symbol", "").upper()
-                        if sym and sym not in candidates:
-                            candidates.append(sym)
-            except Exception:
-                pass
-
         api_bases = [
             "https://query1.finance.yahoo.com/v8/finance/chart/",
             "https://query2.finance.yahoo.com/v8/finance/chart/",
         ]
+        sess = self._get_session()
 
-        for cand in candidates:
-            safe_cand = re.sub(r"[^A-Za-z0-9\.\-=]", "", cand)
-            if not safe_cand:
-                continue
-            for base_url in api_bases:
-                url = f"{base_url}{urllib.parse.quote(safe_cand)}"
-                try:
-                    r = self.session.get(url, timeout=4.0)
-                    if r.status_code == 200:
-                        data = r.json()
-                        chart_res = data.get("chart", {}).get("result", [])
-                        if not chart_res:
-                            continue
-                        meta = chart_res[0].get("meta", {})
-                        price = meta.get("regularMarketPrice")
-                        # A mercati chiusi o su ticker illiquidi regularMarketPrice può risultare nullo: ripiega sull'ultima chiusura
-                        if price is None or float(price) == 0.0:
-                            price = meta.get("chartPreviousClose") or meta.get("previousClose")
-
-                        curr = meta.get("currency", "EUR")
-                        if price is not None and float(price) > 0.0:
-                            dec_price = Decimal(str(price))
-                            # Le coppie EURXXX=X esprimono unità estere per 1 EUR; l'inversione mantiene la valorizzazione coerente in EUR
-                            if safe_cand.endswith("=X") and safe_cand.startswith("EUR") and curr != "EUR":
-                                dec_price = (Decimal("1") / dec_price).quantize(Decimal("0.000001"))
-                                curr = "EUR"
-                            return dec_price, curr, cand
-                except Exception:
+        def _query_candidates(cand_list: List[str]) -> Optional[Tuple[Decimal, str, str]]:
+            for cand in cand_list:
+                safe_cand = re.sub(r"[^A-Za-z0-9\.\-=]", "", cand)
+                if not safe_cand:
                     continue
+                for base_url in api_bases:
+                    url = f"{base_url}{urllib.parse.quote(safe_cand)}"
+                    try:
+                        r = sess.get(url, timeout=4.0)
+                        if r.status_code == 200:
+                            data = r.json()
+                            chart_res = data.get("chart", {}).get("result", [])
+                            if not chart_res:
+                                break
+                            meta = chart_res[0].get("meta", {})
+                            price = meta.get("regularMarketPrice")
+                            # A mercati chiusi o su ticker illiquidi regularMarketPrice può risultare nullo: ripiega sull'ultima chiusura
+                            if price is None or float(price) == 0.0:
+                                price = meta.get("chartPreviousClose") or meta.get("previousClose")
+
+                            curr = meta.get("currency", "EUR")
+                            if price is not None and float(price) > 0.0:
+                                dec_price = Decimal(str(price))
+                                # Le coppie EURXXX=X esprimono unità estere per 1 EUR; l'inversione mantiene la valorizzazione coerente in EUR
+                                if safe_cand.endswith("=X") and safe_cand.startswith("EUR") and curr != "EUR":
+                                    dec_price = (Decimal("1") / dec_price).quantize(Decimal("0.000001"))
+                                    curr = "EUR"
+                                return dec_price, curr, cand
+                            break
+                        # Un 400/404 indica simbolo assente: inutile ritentare lo stesso simbolo su query2
+                        if r.status_code in (400, 404):
+                            break
+                    except Exception:
+                        continue
+            return None
+
+        primary_hit = _query_candidates(candidates)
+        if primary_hit is not None:
+            return primary_hit
+
+        # Fallback per ISIN solo se i ticker standard/preferiti falliscono, evitando round-trip HTTP superflui
+        if isin and re.match(r"^[A-Z0-9]{12}$", isin.strip().upper()):
+            isin_candidates: List[str] = []
+            try:
+                safe_isin = urllib.parse.quote(isin.strip().upper())
+                search_url = f"https://query2.finance.yahoo.com/v1/finance/search?q={safe_isin}"
+                res_search = sess.get(search_url, timeout=3.0)
+                if res_search.status_code == 200:
+                    quotes_found = res_search.json().get("quotes", [])
+                    for q in quotes_found:
+                        sym = q.get("symbol", "").upper()
+                        if sym and (sym.endswith(".MI") or sym.endswith(".DE")) and sym not in candidates and sym not in isin_candidates:
+                            isin_candidates.append(sym)
+                    for q in quotes_found:
+                        sym = q.get("symbol", "").upper()
+                        if sym and sym not in candidates and sym not in isin_candidates:
+                            isin_candidates.append(sym)
+            except Exception:
+                pass
+            if isin_candidates:
+                return _query_candidates(isin_candidates)
 
         return None
 
@@ -317,6 +351,16 @@ class MarketPriceAdapter:
             """
         )
         curr_month = datetime.now().strftime("%Y-%m")
+        already_current: set[int] = set()
+        if not force:
+            already_current = {
+                int(r["strumento_id"])
+                for r in conn.execute(
+                    "SELECT DISTINCT strumento_id FROM prezzi_storici_mensili WHERE mese >= ?",
+                    (curr_month,),
+                ).fetchall()
+            }
+
         rows = conn.execute(
             """
             SELECT s.id, s.ticker, p.fonte
@@ -326,46 +370,47 @@ class MarketPriceAdapter:
             """
         ).fetchall()
 
+        sess = self._get_session()
         for row in rows:
             # Salta il download della serie 10Y se la chiusura del mese corrente è già in cache
-            if not force:
-                has_current = conn.execute(
-                    "SELECT 1 FROM prezzi_storici_mensili WHERE strumento_id = ? AND mese >= ? LIMIT 1",
-                    (row["id"], curr_month),
-                ).fetchone()
-                if has_current:
-                    continue
+            if not force and int(row["id"]) in already_current:
+                continue
 
             fonte = str(row["fonte"] or "")
             if "(" not in fonte or ")" not in fonte:
                 continue
             symbol = fonte.split("(")[1].split(")")[0].strip()
+            safe_symbol = urllib.parse.quote(symbol)
             for base_url in (
                 "https://query1.finance.yahoo.com/v8/finance/chart/",
                 "https://query2.finance.yahoo.com/v8/finance/chart/",
             ):
                 try:
-                    r = self.session.get(f"{base_url}{symbol}?range=10y&interval=1mo", timeout=6.0)
+                    r = sess.get(f"{base_url}{safe_symbol}?range=10y&interval=1mo", timeout=6.0)
+                    if r.status_code in (400, 404):
+                        break
                     if r.status_code != 200:
                         continue
                     res = r.json().get("chart", {}).get("result", [])
                     if not res:
-                        continue
+                        break
                     stamps = res[0].get("timestamp") or []
                     closes = res[0].get("indicators", {}).get("quote", [{}])[0].get("close") or []
-                    for ts, close in zip(stamps, closes, strict=False):
-                        if close is None or float(close) <= 0:
-                            continue
-                        mese = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m")
-                        conn.execute(
+                    batch_rows = [
+                        (row["id"], datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m"), float(close))
+                        for ts, close in zip(stamps, closes, strict=False)
+                        if close is not None and float(close) > 0
+                    ]
+                    if batch_rows:
+                        conn.executemany(
                             """
                             INSERT INTO prezzi_storici_mensili (strumento_id, mese, chiusura)
                             VALUES (?, ?, ?)
                             ON CONFLICT(strumento_id, mese) DO UPDATE SET chiusura = excluded.chiusura
                             """,
-                            (row["id"], mese, float(close)),
+                            batch_rows,
                         )
-                    conn.commit()
+                        conn.commit()
                     break
                 except Exception:
                     continue
@@ -381,7 +426,7 @@ class MarketPriceAdapter:
         if not safe_symbol:
             return []
         try:
-            resp = self.session.get(
+            resp = self._get_session().get(
                 f"https://query1.finance.yahoo.com/v8/finance/chart/{safe_symbol}?range={range_period}&interval=1wk",
                 timeout=timeout,
             )

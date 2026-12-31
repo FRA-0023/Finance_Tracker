@@ -163,14 +163,19 @@ class RecurringTransactionsUseCase:
         if fallback_cat_id is None:
             return 0
 
+        existing_origin_keys = {
+            r.origin_key for r in self.repo.list_rules(active_only=False) if r.origin_key
+        }
+
         for c in contratti:
             if not getattr(c, "is_active", False):
                 continue
 
             origin_key = f"contract:{c.nome_servizio}"
             # Preserva regole già esistenti (anche sospese o terminate dall'utente) evitando di ricrearle ad ogni apertura
-            if self.repo.get_rule_by_origin_key(origin_key) is not None:
+            if origin_key in existing_origin_keys:
                 continue
+            existing_origin_keys.add(origin_key)
 
             cadenza = int(getattr(c, "cadenza_mesi", 1) or 1)
             if cadenza >= 12:

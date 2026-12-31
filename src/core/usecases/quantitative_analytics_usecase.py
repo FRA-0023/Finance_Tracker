@@ -7,6 +7,7 @@ Fornisce quattro modelli deterministici calibrati sulle serie storiche reali:
 4. Dinamica Patrimoniale Probabilistica (Simulazione Monte Carlo vettorizzata a 2.000 iterazioni).
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -376,6 +377,22 @@ class QuantitativeAnalyticsUseCase:
 
         log_x = np.log(df_valid["entrate"].values)
         log_y = np.log(df_valid["spese"].values)
+
+        # Reddito costante (varianza nulla): evita ValueError da linregress garantendo risposta stabile
+        if np.ptp(log_x) == 0.0 or np.ptp(df_valid["entrate"].values) == 0.0:
+            return LifestyleElasticityMetrics(
+                sample_size=len(df_valid),
+                beta_elasticita=0.0,
+                beta_std_err=0.0,
+                beta_ci_low=0.0,
+                beta_ci_high=0.0,
+                p_value=1.0,
+                r_squared=0.0,
+                mps=1.0,
+                mps_r_squared=0.0,
+                classification="Reddito costante (varianza nulla)",
+                df_points=df_valid,
+            )
 
         # Specificazione log-log: la pendenza beta stima l'elasticità percentuale della spesa rispetto al reddito
         res_ols = stats.linregress(log_x, log_y)
@@ -804,23 +821,25 @@ class QuantitativeAnalyticsUseCase:
             return {}
         import numpy as _np
 
-        multipliers: Dict[str, float] = {}
         baseline_vol = 0.15
+        tickers = [str(row["ticker"]).strip().upper() for _, row in df_holdings.iterrows()]
+        adapter = self.market_data_adapter
 
-        for _, row in df_holdings.iterrows():
-            t = str(row["ticker"]).strip().upper()
+        def _compute_ticker_mult(t: str) -> tuple[str, float]:
             candidates = [t] if "." in t or "-" in t else [f"{t}.MI", f"{t}.DE", t]
             vol_mult = 1.0
             for sym in candidates:
-                clean_closes = self.market_data_adapter.fetch_weekly_closes(sym, range_period="1y", timeout=2.0)
+                clean_closes = adapter.fetch_weekly_closes(sym, range_period="1y", timeout=2.0)
                 if len(clean_closes) >= 12:
                     rets = _np.diff(_np.log(clean_closes))
                     ann_vol = float(_np.std(rets, ddof=1) * _np.sqrt(52.0))
                     if ann_vol > 0:
                         vol_mult = float(_np.clip(ann_vol / baseline_vol, 0.65, 1.50))
                     break
-            multipliers[t] = round(vol_mult, 3)
-        return multipliers
+            return t, round(vol_mult, 3)
+
+        with ThreadPoolExecutor(max_workers=min(6, max(1, len(tickers)))) as pool:
+            return dict(pool.map(_compute_ticker_mult, tickers))
 
     def fetch_macro_regime_signals(self) -> Dict[str, Any]:
         """
@@ -841,40 +860,44 @@ class QuantitativeAnalyticsUseCase:
         if adapter is None:
             return signals
 
-        def _fetch_series(sym: str) -> List[float]:
-            return adapter.fetch_weekly_closes(sym, range_period="6mo", timeout=2.0)
+        symbols = ["^VIX", "^TNX", "^IRX", "CL=F", "HYG", "IEF", "^NDX"]
+        with ThreadPoolExecutor(max_workers=len(symbols)) as pool:
+            fetched_list = list(
+                pool.map(lambda s: adapter.fetch_weekly_closes(s, range_period="6mo", timeout=2.0), symbols)
+            )
+        series_map = dict(zip(symbols, fetched_list, strict=True))
 
         hits = 0
-        vix_s = _fetch_series("^VIX")
+        vix_s = series_map["^VIX"]
         if len(vix_s) >= 2:
             signals["vix"] = round(vix_s[-1], 2)
             hits += 1
 
-        tnx_s = _fetch_series("^TNX")
+        tnx_s = series_map["^TNX"]
         if len(tnx_s) >= 2:
             signals["yield_10y"] = round(tnx_s[-1], 2)
             signals["yield_10y_chg_6m_bps"] = round((tnx_s[-1] - tnx_s[0]) * 100.0, 1)
             hits += 1
 
-        irx_s = _fetch_series("^IRX")
+        irx_s = series_map["^IRX"]
         if len(irx_s) >= 1 and len(tnx_s) >= 1:
             signals["curve_10y_3m_bps"] = round((tnx_s[-1] - irx_s[-1]) * 100.0, 1)
             hits += 1
 
-        oil_s = _fetch_series("CL=F")
+        oil_s = series_map["CL=F"]
         if len(oil_s) >= 2 and oil_s[0] > 0:
             signals["oil_chg_6m_pct"] = round((oil_s[-1] / oil_s[0] - 1.0) * 100.0, 2)
             hits += 1
 
-        hyg_s = _fetch_series("HYG")
-        ief_s = _fetch_series("IEF")
+        hyg_s = series_map["HYG"]
+        ief_s = series_map["IEF"]
         if len(hyg_s) >= 2 and len(ief_s) >= 2 and hyg_s[0] > 0 and ief_s[0] > 0:
             hyg_ret = (hyg_s[-1] / hyg_s[0] - 1.0) * 100.0
             ief_ret = (ief_s[-1] / ief_s[0] - 1.0) * 100.0
             signals["hy_spread_stress_pct"] = round(ief_ret - hyg_ret, 2)
             hits += 1
 
-        ndx_s = _fetch_series("^NDX")
+        ndx_s = series_map["^NDX"]
         if len(ndx_s) >= 2 and ndx_s[0] > 0:
             signals["ndx_mom_6m_pct"] = round((ndx_s[-1] / ndx_s[0] - 1.0) * 100.0, 2)
             hits += 1

@@ -21,7 +21,7 @@ def build_html_report(
         margine_color = "#10b981" if margine >= 0 else "#ef4444"
         rows_annuale += f"""
         <tr>
-            <td style="font-weight:600;">{r['anno']}</td>
+            <td style="font-weight:600;">{html.escape(str(r['anno']))}</td>
             <td>{r['totale_transazioni']}</td>
             <td style="color:#10b981;">{r['entrate']:,.2f} €</td>
             <td style="color:#ef4444;">{r['uscite']:,.2f} €</td>

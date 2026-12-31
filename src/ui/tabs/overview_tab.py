@@ -7,6 +7,7 @@ la composizione delle disponibilita liquide e i flussi mensili consolidati.
 
 from datetime import date
 from decimal import Decimal
+import html
 from typing import Optional
 import pandas as pd
 import plotly.graph_objects as go
@@ -181,18 +182,21 @@ def _render_recurring_queue(pending_items: list, hide: bool) -> None:
                 gap="small",
             )
             with c_info:
+                safe_title = html.escape(str(occ.nome_ricorrenza or occ.descrizione or ""))
+                safe_date = html.escape(str(occ.data_prevista or ""))
+                safe_meta = html.escape(meta_line)
                 st.markdown(
                     f"""
                     <div style="background:{BG_CARD}; border:1px solid {BORDER_COLOR}; border-left:3px solid {badge_col}; border-radius:8px; padding:7px 11px;">
                         <div style="display:flex; justify-content:space-between; align-items:center;">
                             <span>
                                 <span style="font-size:10px; font-weight:700; color:{badge_col}; background:{badge_bg}; padding:1px 6px; border-radius:4px; margin-right:6px;">{badge_txt}</span>
-                                <b style="font-size:13px; color:{TEXT_COLOR};">{occ.nome_ricorrenza or occ.descrizione}</b>{var_badge}
+                                <b style="font-size:13px; color:{TEXT_COLOR};">{safe_title}</b>{var_badge}
                             </span>
                             <b class="ft-tabular" style="font-size:13px; color:{badge_col};">{format_currency(float(occ.importo), hide=hide)}</b>
                         </div>
                         <div style="font-size:11px; color:{TEXT_SUBTLE}; margin-top:2px;">
-                            Prevista: {occ.data_prevista} · {meta_line}
+                            Prevista: {safe_date} · {safe_meta}
                         </div>
                     </div>
                     """,
@@ -579,7 +583,7 @@ def render_overview_tab(
                     </div>
                     <div class="ft-tabular" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; font-size: 13px; color: {TEXT_MUTED}; line-height: 1.48;">
                         <div>
-                            <b style="color: {TEXT_COLOR};">Concentrazione Istituti (HHI):</b> La cassa presenta un indice di concentrazione pari a <b>{liq_metrics.hhi_liquidita * 10000:.0f} pt</b> ({liq_metrics.n_eff_conti:.2f} rapporti indipendenti effettivi). Esposizione primaria su <b>{liq_metrics.banca_principale}</b> ({liq_metrics.peso_banca_principale_pct:.1f}% della cassa).
+                            <b style="color: {TEXT_COLOR};">Concentrazione Istituti (HHI):</b> La cassa presenta un indice di concentrazione pari a <b>{liq_metrics.hhi_liquidita * 10000:.0f} pt</b> ({liq_metrics.n_eff_conti:.2f} rapporti indipendenti effettivi). Esposizione primaria su <b>{html.escape(str(liq_metrics.banca_principale))}</b> ({liq_metrics.peso_banca_principale_pct:.1f}% della cassa).
                         </div>
                         <div>
                             <b style="color: {TEXT_COLOR};">Presidio Istituzionale FITD:</b> Il 100% dei fondi bancari a vista ({format_currency(liq_metrics.totale_bancario, hide=hide)}) è custodito su banche vigilate entro il massimale garantito di 100.000 € del Fondo Interbancario di Tutela dei Depositi.

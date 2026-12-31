@@ -16,6 +16,7 @@ import streamlit.components.v1 as components
 
 from backup import verify_master_passphrase
 from config import DATABASE_PATH
+from db import get_connection
 from src.container import default_container
 from src.core.usecases.backup_database_usecase import DEFAULT_CRED_TARGET
 from src.ui.theme import (
@@ -115,7 +116,7 @@ def _check_database_ready(db_path: Path) -> tuple[bool, str]:
     }
     try:
         # Modalità read-only via URI per evitare che sqlite3.connect crei un file .db vuoto prima dell'onboarding
-        conn = sqlite3.connect(f"file:{target}?mode=ro", uri=True)
+        conn = sqlite3.connect(f"{target.resolve().as_uri()}?mode=ro", uri=True)
         try:
             rows = conn.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'view');").fetchall()
             present = {r[0] for r in rows}
@@ -252,7 +253,7 @@ def load_all_data():
     """
     Carica i dati dal database SQLite locale applicando caching per reattività immediata.
     """
-    conn = sqlite3.connect(str(DATABASE_PATH))
+    conn = get_connection(DATABASE_PATH)
     try:
         df_tx = pd.read_sql_query(
             """
@@ -576,21 +577,25 @@ def main():
 
     df_tx, df_pat, df_cred, df_saldi_pat, df_op_inv = load_all_data()
 
-    # Sincronizzazione idempotente delle ricorrenze dai 'Canoni e Contratti Attivi Oggi'
+    # Sincronizzazione idempotente delle ricorrenze dai 'Canoni e Contratti Attivi Oggi' (eseguita solo al cambio giorno/ledger)
     try:
-        df_spese_hist = df_tx[df_tx["tipologia"] == "spesa"] if not df_tx.empty else pd.DataFrame()
-        contratti_rilevati = default_container.detect_leakage_usecase._audit_contracts(df_spese_hist)
-        accounts_list = default_container.account_repo.get_all_accounts()
-        acc_map = {a.nome: a.id for a in accounts_list}
-        active_acc_id = next((a.id for a in accounts_list if a.attivo), accounts_list[0].id if accounts_list else 1)
-        cats_map = default_container.account_repo.get_categories_map()
-        default_container.recurring_usecase.sync_from_active_contracts(
-            contratti=contratti_rilevati,
-            df_tx=df_tx,
-            account_id_by_name=acc_map,
-            categories_map=cats_map,
-            default_account_id=active_acc_id,
-        )
+        max_tx_id = int(df_tx["id"].max()) if not df_tx.empty else 0
+        sync_sig = (time.strftime("%Y-%m-%d"), len(df_tx), max_tx_id)
+        if st.session_state.get("_recurring_sync_sig") != sync_sig:
+            df_spese_hist = df_tx[df_tx["tipologia"] == "spesa"] if not df_tx.empty else pd.DataFrame()
+            contratti_rilevati = default_container.detect_leakage_usecase._audit_contracts(df_spese_hist)
+            accounts_list = default_container.account_repo.get_all_accounts()
+            acc_map = {a.nome: a.id for a in accounts_list}
+            active_acc_id = next((a.id for a in accounts_list if a.attivo), accounts_list[0].id if accounts_list else 1)
+            cats_map = default_container.account_repo.get_categories_map()
+            default_container.recurring_usecase.sync_from_active_contracts(
+                contratti=contratti_rilevati,
+                df_tx=df_tx,
+                account_id_by_name=acc_map,
+                categories_map=cats_map,
+                default_account_id=active_acc_id,
+            )
+            st.session_state["_recurring_sync_sig"] = sync_sig
         pending_occurrences = default_container.recurring_usecase.get_pending_queue()
     except Exception:
         pending_occurrences = []
@@ -665,6 +670,8 @@ def main():
                 list(df_tx[df_tx["anno"] == str(anno_m_sel)]["data"].str.slice(5, 7).unique()),
                 reverse=True,
             )
+            if not mesi_anno:
+                mesi_anno = [f"{time.localtime().tm_mon:02d}"]
             with col_sb_mo:
                 mese_m_sel = st.selectbox(
                     "Mese:",
