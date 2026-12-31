@@ -28,11 +28,14 @@ from src.core.ports.recurring_repository import IRecurringRepository
 class SqliteRecurringRepository(IRecurringRepository):
     def __init__(self, db_path: Path):
         self.db_path = db_path
+        self._schema_ensured = False
 
     def _get_connection(self) -> sqlite3.Connection:
         return get_connection(self.db_path)
 
     def ensure_schema(self) -> None:
+        if self._schema_ensured:
+            return
         conn = self._get_connection()
         try:
             with conn:
@@ -100,6 +103,7 @@ class SqliteRecurringRepository(IRecurringRepository):
                 conn.execute(
                     "CREATE UNIQUE INDEX IF NOT EXISTS idx_ricorrenze_origin_key ON ricorrenze(origin_key) WHERE origin_key IS NOT NULL;"
                 )
+            self._schema_ensured = True
         finally:
             conn.close()
 
@@ -541,7 +545,8 @@ class SqliteRecurringRepository(IRecurringRepository):
                 conn.execute("COMMIT;")
                 return tx_id
             except Exception:
-                conn.execute("ROLLBACK;")
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK;")
                 raise
         finally:
             conn.close()
@@ -600,7 +605,8 @@ class SqliteRecurringRepository(IRecurringRepository):
                 conn.execute("COMMIT;")
                 return True
             except Exception:
-                conn.execute("ROLLBACK;")
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK;")
                 raise
         finally:
             conn.close()

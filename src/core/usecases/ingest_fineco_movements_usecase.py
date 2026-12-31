@@ -88,37 +88,51 @@ class IngestFinecoMovementsUseCase:
         qty = parse_decimal(m_qty.group(1)) if m_qty else None
         return ccy, qty
 
-    def _resolve_instrument_id(self, raw_label: str, asset_class_hint: str = "ETF") -> int:
+    def _load_active_instruments(self) -> List[Tuple[int, str, str]]:
+        if not self.db_path:
+            return []
+        conn = get_connection(self.db_path)
+        try:
+            rows = conn.execute("SELECT id, ticker, nome FROM strumenti_finanziari WHERE attivo = 1").fetchall()
+            return [(int(r["id"]), (r["ticker"] or "").upper(), (r["nome"] or "").upper()) for r in rows]
+        finally:
+            conn.close()
+
+    def _resolve_instrument_id(
+        self,
+        raw_label: str,
+        asset_class_hint: str = "ETF",
+        instrument_cache: Optional[List[Tuple[int, str, str]]] = None,
+    ) -> int:
         norm = re.sub(r"\s+", " ", raw_label.strip().upper()).rstrip("-")
         if norm in _FINECO_INSTRUMENT_ALIASES:
             alias_ticker = _FINECO_INSTRUMENT_ALIASES[norm]
-            return self.portfolio_repo.get_or_create_instrument(
+            s_id = self.portfolio_repo.get_or_create_instrument(
                 ticker=alias_ticker,
                 nome=raw_label.strip(),
                 asset_class=detect_asset_class(alias_ticker, raw_label, explicit_class=asset_class_hint),
             )
+            if instrument_cache is not None and not any(cached_id == s_id for cached_id, _, _ in instrument_cache):
+                instrument_cache.append((s_id, alias_ticker.upper(), raw_label.strip().upper()))
+            return s_id
 
         # Cerca corrispondenza su ticker o nome parziale gia presente in catalogo per evitare duplicati
-        if self.db_path:
-            conn = get_connection(self.db_path)
-            try:
-                rows = conn.execute("SELECT id, ticker, nome FROM strumenti_finanziari WHERE attivo = 1").fetchall()
-                for r in rows:
-                    t_up = (r["ticker"] or "").upper()
-                    n_up = (r["nome"] or "").upper()
-                    if norm == t_up or norm in n_up or n_up in norm:
-                        return int(r["id"])
-            finally:
-                conn.close()
+        catalog = instrument_cache if instrument_cache is not None else self._load_active_instruments()
+        for cached_id, t_up, n_up in catalog:
+            if norm == t_up or norm in n_up or (len(n_up) >= 4 and n_up in norm):
+                return cached_id
 
         # Costruisce un ticker compatto deterministico se lo strumento non esiste ancora
         clean_ticker = re.sub(r"[^A-Z0-9]", "", norm)[:12] or "ASSET"
         detected_class = detect_asset_class(clean_ticker, raw_label, explicit_class=asset_class_hint)
-        return self.portfolio_repo.get_or_create_instrument(
+        s_id = self.portfolio_repo.get_or_create_instrument(
             ticker=clean_ticker,
             nome=raw_label.strip(),
             asset_class=detected_class,
         )
+        if instrument_cache is not None:
+            instrument_cache.append((s_id, clean_ticker.upper(), raw_label.strip().upper()))
+        return s_id
 
     def _resolve_account_and_category(self, conto_numero: Optional[str]) -> Tuple[int, int]:
         conn = get_connection(self.db_path)
@@ -203,10 +217,37 @@ class IngestFinecoMovementsUseCase:
         finally:
             conn.close()
 
-    def _match_and_consume_eur_fx_tx(self, data_iso: str, is_purchase: bool) -> Optional[Decimal]:
+    def _fx_operation_exists(
+        self,
+        strumento_id: int,
+        data_iso: str,
+        tipo_op: TipoOperazioneInvestimento,
+        qty_fx: Decimal,
+    ) -> bool:
+        """Verifica se la conversione valuta è già stata importata, evitando falsi errori alla seconda esecuzione."""
+        if not self.db_path:
+            return False
+        conn = get_connection(self.db_path)
+        try:
+            row = conn.execute(
+                """
+                SELECT 1 FROM operazioni_investimenti
+                WHERE strumento_id = ?
+                  AND data = ?
+                  AND tipo_operazione = ?
+                  AND abs(quote - ?) < 0.0001
+                LIMIT 1
+                """,
+                (strumento_id, data_iso, tipo_op.value, float(qty_fx)),
+            ).fetchone()
+            return row is not None
+        finally:
+            conn.close()
+
+    def _find_eur_fx_tx(self, data_iso: str, is_purchase: bool) -> Optional[Tuple[int, Decimal]]:
         """
-        Abbina un cambio su conto Multicurrency (es. USD) alla corrispondente riga
-        'Compravendita Divise' in EUR in transazioni e la rimuove dalle spese/entrate ordinarie.
+        Individua il movimento 'Compravendita Divise' in EUR associato a un cambio su conto Multicurrency.
+        La cancellazione avviene solo dopo la conferma che l'operazione di portafoglio non sia duplicata.
         """
         if not self.db_path:
             return None
@@ -227,9 +268,17 @@ class IngestFinecoMovementsUseCase:
             if not row:
                 return None
             eur_amount = Decimal(str(row["importo"])).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-            conn.execute("DELETE FROM transazioni WHERE id = ?", (row["id"],))
+            return int(row["id"]), eur_amount
+        finally:
+            conn.close()
+
+    def _delete_transaction_by_id(self, tx_id: int) -> None:
+        if not self.db_path:
+            return
+        conn = get_connection(self.db_path)
+        try:
+            conn.execute("DELETE FROM transazioni WHERE id = ?", (tx_id,))
             conn.commit()
-            return eur_amount
         finally:
             conn.close()
 
@@ -283,6 +332,7 @@ class IngestFinecoMovementsUseCase:
         periodo_al = parsed.get("periodo_al")
 
         conto_id, cat_spesa_id = self._resolve_account_and_category(conto_numero)
+        instrument_cache = self._load_active_instruments()
 
         # Accumula i dividendi lordi e le relative ritenute per (data, strumento) prima di salvare il netto
         dividend_buckets: Dict[Tuple[str, str], Decimal] = defaultdict(lambda: Decimal("0"))
@@ -323,19 +373,24 @@ class IngestFinecoMovementsUseCase:
                 qty_fx = abs(net_cash)
                 is_purchase = net_cash > 0
                 tipo_op = TipoOperazioneInvestimento.ACQUISTO if is_purchase else TipoOperazioneInvestimento.VENDITA
-                eur_amount = self._match_and_consume_eur_fx_tx(dt, is_purchase=is_purchase)
-                if eur_amount is None or eur_amount <= 0:
-                    res.errori.append(f"Riga {idx}: controvalore EUR non trovato per {qty_fx} {valuta_conto} ({dt}).")
-                    continue
-                prezzo_unit = (eur_amount / qty_fx).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
                 s_id = self.portfolio_repo.get_or_create_instrument(
                     ticker=valuta_conto,
                     nome=f"Valuta {valuta_conto}",
                     asset_class="Valute",
                 )
+                if self._fx_operation_exists(s_id, dt, tipo_op, qty_fx):
+                    res.duplicati_scartati += 1
+                    continue
+                matched_fx = self._find_eur_fx_tx(dt, is_purchase=is_purchase)
+                if matched_fx is None or matched_fx[1] <= 0:
+                    res.errori.append(f"Riga {idx}: controvalore EUR non trovato per {qty_fx} {valuta_conto} ({dt}).")
+                    continue
+                eur_tx_id, eur_amount = matched_fx
+                prezzo_unit = (eur_amount / qty_fx).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
                 h_pay = f"FINECO_FX_MC|{dt}|{valuta_conto}|{tipo_op.value}|{qty_fx:.4f}|{eur_amount:.2f}"
                 s_hash = hashlib.sha256(h_pay.encode("utf-8")).hexdigest()
                 if self._save_portfolio_op(s_id, dt, tipo_op, qty_fx, prezzo_unit, eur_amount, f"{desc_full} ({valuta_conto})", s_hash):
+                    self._delete_transaction_by_id(eur_tx_id)
                     res.operazioni_titoli_inserite += 1
                     touched_instruments.add(s_id)
                 else:
@@ -355,7 +410,11 @@ class IngestFinecoMovementsUseCase:
                 totale = abs(net_cash)
                 prezzo_unit = (totale / qty).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
                 tipo_op = TipoOperazioneInvestimento.ACQUISTO if net_cash < 0 else TipoOperazioneInvestimento.VENDITA
-                s_id = self._resolve_instrument_id(instr_label, asset_class_hint=asset_class_default)
+                s_id = self._resolve_instrument_id(
+                    instr_label,
+                    asset_class_hint=asset_class_default,
+                    instrument_cache=instrument_cache,
+                )
                 h_pay = f"FINECO_TRADE|{dt}|{instr_label}|{tipo_op.value}|{qty:.4f}|{totale:.2f}"
                 s_hash = hashlib.sha256(h_pay.encode("utf-8")).hexdigest()
                 if self._save_portfolio_op(s_id, dt, tipo_op, qty, prezzo_unit, totale, desc_full, s_hash):
@@ -403,7 +462,11 @@ class IngestFinecoMovementsUseCase:
         for (dt, instr_label), net_div in dividend_buckets.items():
             if net_div <= Decimal("0"):
                 continue
-            s_id = self._resolve_instrument_id(instr_label, asset_class_hint=asset_class_default)
+            s_id = self._resolve_instrument_id(
+                instr_label,
+                asset_class_hint=asset_class_default,
+                instrument_cache=instrument_cache,
+            )
             h_pay = f"FINECO_DIV|{dt}|{instr_label}|{net_div:.2f}"
             s_hash = hashlib.sha256(h_pay.encode("utf-8")).hexdigest()
             if self._save_portfolio_op(
@@ -420,7 +483,8 @@ class IngestFinecoMovementsUseCase:
             else:
                 res.duplicati_scartati += 1
 
-        if saldo_finale is not None and self.patrimonio_repo is not None:
+        # Aggiorna disponibilità liquide in EUR solo per estratti in valuta EUR per non mescolare saldi esteri
+        if saldo_finale is not None and valuta_conto == "EUR" and self.patrimonio_repo is not None:
             dt_rif = parse_date(periodo_al) or parse_date(records[0].get("Data_Operazione"))
             anno_rif = int(dt_rif[:4]) if dt_rif else 2026
             voce_conto = f"Fineco {conto_numero}" if conto_numero else "Fineco Conto Corrente"

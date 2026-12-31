@@ -3,14 +3,14 @@ Importazione dell'estratto titoli del broker (Excel/CSV) e inserimento manuale d
 """
 
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import io
-import sqlite3
 
 import streamlit as st
 
 from config import DATABASE_PATH
+from db import get_connection
 from src.container import default_container
 from src.core.domain.models import OperazioneInvestimento, TipoOperazioneInvestimento
 from src.core.usecases.ingest_broker.file_reader import extract_fineco_movements_from_excel
@@ -119,10 +119,15 @@ def render_import_forms() -> None:
                     clean_nome = m_nome or resolved_ticker
 
                     dt_str = m_data.strftime("%Y-%m-%d")
-                    quote_dec = Decimal(str(m_quote))
-                    prezzo_dec = Decimal(str(m_prezzo))
-                    comm_dec = Decimal(str(m_comm))
-                    totale_dec = Decimal(str(round(m_totale_calc, 2)))
+                    quote_dec = Decimal(str(m_quote)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+                    prezzo_dec = Decimal(str(m_prezzo)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+                    comm_dec = Decimal(str(m_comm)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                    if m_tipo == "acquisto":
+                        totale_dec = (quote_dec * prezzo_dec + comm_dec).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                    elif m_tipo == "vendita":
+                        totale_dec = (quote_dec * prezzo_dec - comm_dec).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                    else:
+                        totale_dec = (quote_dec * prezzo_dec).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
                     s_id = default_container.portfolio_repo.get_or_create_instrument(
                         ticker=resolved_ticker,
@@ -130,6 +135,14 @@ def render_import_forms() -> None:
                         isin=isin_val,
                         asset_class=m_asset_class,
                     )
+
+                    if m_tipo == "vendita":
+                        holdings_qty = default_container.portfolio_repo.get_instrument_holdings(s_id)
+                        if quote_dec > holdings_qty:
+                            st.error(
+                                f"Vendita di {quote_dec} quote non consentita: disponibili solo {holdings_qty} quote in portafoglio."
+                            )
+                            return
 
                     dup_op = default_container.portfolio_repo.find_existing_operation(
                         strumento_id=s_id,
@@ -161,21 +174,23 @@ def render_import_forms() -> None:
                         q_res = default_container.market_price_adapter.fetch_live_quote(resolved_ticker, isin=isin_val)
                         if q_res:
                             live_p, live_curr, live_sym = q_res
-                            conn = sqlite3.connect(str(DATABASE_PATH))
-                            conn.execute(
-                                """
-                                INSERT INTO prezzi_mercato (strumento_id, prezzo_corrente, valuta, data_aggiornamento, fonte)
-                                VALUES (?, ?, ?, datetime('now', 'localtime'), ?)
-                                ON CONFLICT(strumento_id) DO UPDATE SET
-                                    prezzo_corrente = excluded.prezzo_corrente,
-                                    valuta = excluded.valuta,
-                                    data_aggiornamento = excluded.data_aggiornamento,
-                                    fonte = excluded.fonte
-                                """,
-                                (s_id, float(live_p), live_curr, f"Yahoo ({live_sym})"),
-                            )
-                            conn.commit()
-                            conn.close()
+                            conn = get_connection(DATABASE_PATH)
+                            try:
+                                conn.execute(
+                                    """
+                                    INSERT INTO prezzi_mercato (strumento_id, prezzo_corrente, valuta, data_aggiornamento, fonte)
+                                    VALUES (?, ?, ?, datetime('now', 'localtime'), ?)
+                                    ON CONFLICT(strumento_id) DO UPDATE SET
+                                        prezzo_corrente = excluded.prezzo_corrente,
+                                        valuta = excluded.valuta,
+                                        data_aggiornamento = excluded.data_aggiornamento,
+                                        fonte = excluded.fonte
+                                    """,
+                                    (s_id, float(live_p), live_curr, f"Yahoo ({live_sym})"),
+                                )
+                                conn.commit()
+                            finally:
+                                conn.close()
                             st.success(f"Asset registrato. Quotazione live collegata: {live_p:,.2f} {live_curr} da {live_sym}.")
                         else:
                             st.info("Asset registrato. Quotazione live non disponibile offline al momento.")

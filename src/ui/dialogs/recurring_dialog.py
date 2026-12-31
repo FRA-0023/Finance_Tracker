@@ -5,6 +5,7 @@ Espone la tipologia fuori dal form per aggiornare dinamicamente categoria spesa 
 
 from datetime import date
 from decimal import Decimal
+import html
 import streamlit as st
 
 from src.container import default_container
@@ -145,7 +146,7 @@ def open_recurring_dialog() -> None:
                 st.markdown(
                     f"<div style='padding: 4px 0;'>"
                     f"<span style='font-size:10px; font-weight:700; color:{badge_color}; margin-right:6px;'>{r.tipologia.value.upper()}</span>"
-                    f"<b style='color:#f4f4f5;'>{r.nome}</b>{var_tag} · "
+                    f"<b style='color:#f4f4f5;'>{html.escape(r.nome)}</b>{var_tag} · "
                     f"<span style='color:#cbd5e1;'>{format_currency(float(r.importo), hide=hide_mode)}</span> · "
                     f"<span style='font-size:11.5px; color:#94a3b8;'>{r.frequenza.value} | prossima: {r.prossima_data}</span> "
                     f"<span style='font-size:10.5px; font-weight:600; color:{stato_color};'>[{r.stato.value.upper()}]</span>"
