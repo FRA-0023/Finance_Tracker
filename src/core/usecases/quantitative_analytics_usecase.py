@@ -9,6 +9,7 @@ Fornisce quattro modelli deterministici calibrati sulle serie storiche reali:
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any, Dict, List, Optional
 
 import numpy as np
@@ -1510,7 +1511,7 @@ class QuantitativeAnalyticsUseCase:
             if df_saldi.empty:
                 return LiquidityAnalysisMetrics(
                     totale_liquidita=0.0,
-                    target_year=target_year or 2026,
+                    target_year=target_year or date.today().year,
                     prev_year=None,
                     df_conti=pd.DataFrame(),
                     df_clusters=pd.DataFrame(),

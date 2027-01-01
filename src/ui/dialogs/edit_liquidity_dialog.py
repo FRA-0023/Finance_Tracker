@@ -11,6 +11,7 @@ import sqlite3
 import streamlit as st
 
 from config import DATABASE_PATH
+from src.adapters.outbound.persistence.sqlite_patrimonio_repo import ensure_year_rollover
 from src.ui.theme import format_currency
 
 
@@ -24,7 +25,7 @@ def open_edit_liquidity_dialog(default_year: int | None = None):
     try:
         # Recupero anni e conti censiti
         rows_anni = conn.execute("SELECT DISTINCT anno FROM saldi_patrimonio_annuali ORDER BY anno DESC;").fetchall()
-        anni_list = [int(r["anno"]) for r in rows_anni] or [2026]
+        anni_list = [int(r["anno"]) for r in rows_anni] or [date.today().year]
         target_y = default_year if (default_year is not None and default_year in anni_list) else anni_list[0]
 
         anno_selezionato = st.selectbox(
@@ -98,6 +99,7 @@ def open_edit_liquidity_dialog(default_year: int | None = None):
 
                         # Query rigorosamente parametrizzata contro SQL injection
                         with conn:
+                            ensure_year_rollover(conn, anno_selezionato)
                             conn.execute(
                                 """
                                 INSERT INTO saldi_patrimonio_annuali (

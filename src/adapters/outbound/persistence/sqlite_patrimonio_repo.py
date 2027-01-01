@@ -10,6 +10,45 @@ from db import get_connection
 from src.core.ports.patrimonio_repository import IPatrimonioRepository, SaldoPatrimonialeRecord
 
 
+def ensure_year_rollover(conn: sqlite3.Connection, target_year: int) -> int:
+    """
+    Se target_year non ha ancora alcuna riga in saldi_patrimonio_annuali, copia
+    tutte le voci di chiusura dell'ultimo esercizio precedente (disponibilita liquide,
+    debiti, immobilizzazioni) come saldi di apertura del nuovo anno.
+    """
+    has_target = conn.execute(
+        "SELECT 1 FROM saldi_patrimonio_annuali WHERE anno = ? LIMIT 1;",
+        (target_year,),
+    ).fetchone()
+    if has_target:
+        return 0
+
+    prev_row = conn.execute(
+        "SELECT MAX(anno) AS prev_anno FROM saldi_patrimonio_annuali WHERE anno < ?;",
+        (target_year,),
+    ).fetchone()
+    if not prev_row or prev_row["prev_anno"] is None:
+        return 0
+
+    prev_year = int(prev_row["prev_anno"])
+    opening_date = f"{target_year}-01-01"
+    source_label = f"Riporto Automatico Esercizio {prev_year}"
+
+    cur = conn.execute(
+        """
+        INSERT OR IGNORE INTO saldi_patrimonio_annuali (
+            anno, sezione, voce, importo, data_rilevazione, source_file, creato_il
+        )
+        SELECT
+            ?, sezione, voce, importo, ?, ?, datetime('now', 'localtime')
+        FROM saldi_patrimonio_annuali
+        WHERE anno = ?;
+        """,
+        (target_year, opening_date, source_label, prev_year),
+    )
+    return cur.rowcount
+
+
 class SqlitePatrimonioRepository(IPatrimonioRepository):
     def __init__(self, db_path: Path):
         self.db_path = db_path
@@ -42,6 +81,8 @@ class SqlitePatrimonioRepository(IPatrimonioRepository):
         finanziari: Dict[int, float] = {}
         try:
             self._ensure_table(conn)
+            for yr in sorted({int(rec.anno) for rec in records}):
+                ensure_year_rollover(conn, yr)
             cur = conn.cursor()
             for rec in records:
                 # Upsert su (anno, sezione, voce): consente re-importazioni idempotenti dei fogli Excel senza duplicare saldi

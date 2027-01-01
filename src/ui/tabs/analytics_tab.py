@@ -811,7 +811,7 @@ def _render_solvency_and_debts_section(
     )
 
     # Estrazione snapshot consolidato tramite calculate_net_worth_usecase
-    snap = default_container.net_worth_usecase.get_current_snapshot("2026")
+    snap = default_container.net_worth_usecase.get_current_snapshot()
     risk_metrics = usecase.analyze_cash_risk_and_runway(df_tx)
 
     attivo_lordo = (

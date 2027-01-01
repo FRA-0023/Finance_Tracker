@@ -2,6 +2,8 @@
 Tabella delle posizioni di portafoglio con scala di colore divergente sul Total Return.
 """
 
+from datetime import date
+
 import pandas as pd
 import streamlit as st
 from db import get_connection
@@ -16,8 +18,8 @@ def _load_fineco_eur_cash(anno: int) -> tuple[str, float] | None:
             """
             SELECT voce, importo
             FROM saldi_patrimonio_annuali
-            WHERE anno = ? AND sezione = 'disponibilita_liquide' AND voce LIKE 'Fineco%'
-            ORDER BY data_rilevazione DESC, id DESC
+            WHERE anno <= ? AND sezione = 'disponibilita_liquide' AND voce LIKE 'Fineco%'
+            ORDER BY anno DESC, data_rilevazione DESC, id DESC
             LIMIT 1
             """,
             (anno,),
@@ -98,7 +100,7 @@ def render_positions_table(snap) -> None:
     st.caption("Dettaglio analitico delle posizioni aperte, prezzi medi di carico e rendimenti complessivi")
 
     hide_mode = is_privacy_mode()
-    anno_ref = int(getattr(snap, "anno_riferimento", 2026) or 2026)
+    anno_ref = int(getattr(snap, "anno_riferimento", None) or date.today().year)
     fineco_cash = _load_fineco_eur_cash(anno_ref)
     if fineco_cash is not None:
         voce_fineco, cassa_eur = fineco_cash

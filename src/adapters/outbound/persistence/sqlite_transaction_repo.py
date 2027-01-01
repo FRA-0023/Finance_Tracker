@@ -18,6 +18,7 @@ from src.core.domain.models import (
     PosizioneCredito,
     AuditReport,
 )
+from src.adapters.outbound.persistence.sqlite_patrimonio_repo import ensure_year_rollover
 from src.core.ports.transaction_repository import ITransactionRepository
 from src.core.ports.account_repository import IAccountRepository
 
@@ -52,6 +53,9 @@ def apply_liquidity_delta(conn: sqlite3.Connection, tx: Transazione, multiplier:
 
     tx_year = int(str(tx.data)[:4])
     tx_date = str(tx.data)
+
+    # Riporta i saldi di chiusura dell'esercizio precedente prima di applicare il primo delta del nuovo anno
+    ensure_year_rollover(conn, tx_year)
 
     # Aggiorna il saldo incrementale preservando la data_rilevazione più recente in caso di registrazioni retroattive
     cur = conn.execute(

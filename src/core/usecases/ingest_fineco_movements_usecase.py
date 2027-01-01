@@ -6,6 +6,7 @@ transazioni ordinarie di conto e saldo liquidita finale.
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import io
@@ -486,7 +487,7 @@ class IngestFinecoMovementsUseCase:
         # Aggiorna disponibilità liquide in EUR solo per estratti in valuta EUR per non mescolare saldi esteri
         if saldo_finale is not None and valuta_conto == "EUR" and self.patrimonio_repo is not None:
             dt_rif = parse_date(periodo_al) or parse_date(records[0].get("Data_Operazione"))
-            anno_rif = int(dt_rif[:4]) if dt_rif else 2026
+            anno_rif = int(dt_rif[:4]) if dt_rif else date.today().year
             voce_conto = f"Fineco {conto_numero}" if conto_numero else "Fineco Conto Corrente"
             self.patrimonio_repo.upsert_annual_balances(
                 [

@@ -6,6 +6,7 @@ Combina liquidita, portafoglio investimenti e partite creditorie attive.
 
 from bisect import bisect_right
 from collections import defaultdict
+from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Dict, List, Optional, Any, Tuple
 
@@ -34,7 +35,7 @@ class CalculateNetWorthUseCase:
             )
             """
         )
-        return str(row["max_anno"]) if row and row["max_anno"] else "2026"
+        return str(row["max_anno"]) if row and row["max_anno"] else str(date.today().year)
 
     def get_current_snapshot(self, target_year: Optional[str] = None) -> SintesiPatrimonioAttuale:
         with self.analytics_repo.session() as db:
